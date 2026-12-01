@@ -3,10 +3,10 @@ package com.rajput.osint
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -56,17 +56,15 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
         }
 
-        webView.addJavascriptInterface(RajputBridge(), "RajputBridge")
-
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                injectStoredSession()
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                val prefs = getSharedPreferences("rajput_osint_prefs", MODE_PRIVATE)
-                val savedToken = prefs.getString("token", null)
-                val savedDevice = prefs.getString("device_id", null)
-                if (!savedToken.isNullOrEmpty() && !savedDevice.isNullOrEmpty()) {
-                    injectSession(savedToken, savedDevice)
-                }
+                injectStoredSession()
             }
         }
 
@@ -86,31 +84,25 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(webUrl)
     }
 
-    fun injectSession(token: String, deviceId: String) {
-        getSharedPreferences("rajput_osint_prefs", MODE_PRIVATE).edit()
-            .putString("token", token)
-            .putString("device_id", deviceId)
-            .apply()
-
-        val js = """
-            (function() {
-                try { localStorage.setItem('rj_token', ${quoteJs(token)}); } catch (e) {}
-                try { localStorage.setItem('rj_device_id', ${quoteJs(deviceId)}); } catch (e) {}
-                if (typeof window.injectLogin === 'function') {
-                    window.injectLogin(${quoteJs(token)}, ${quoteJs(deviceId)});
-                }
-            })();
-        """.trimIndent()
-
-        webView.post {
-            webView.evaluateJavascript(js, null)
-        }
-    }
-
-    inner class RajputBridge {
-        @JavascriptInterface
-        fun setSession(token: String, deviceId: String) {
-            runOnUiThread { injectSession(token, deviceId) }
+    private fun injectStoredSession() {
+        val prefs = getSharedPreferences("rajput_osint_prefs", MODE_PRIVATE)
+        val savedToken = prefs.getString("token", null)
+        val savedDevice = prefs.getString("device_id", null)
+        if (!savedToken.isNullOrEmpty() && !savedDevice.isNullOrEmpty()) {
+            val js = """
+                (function() {
+                    try {
+                        localStorage.setItem('rj_token', ${quoteJs(savedToken)});
+                        localStorage.setItem('rj_device', ${quoteJs(savedDevice)});
+                        if (typeof window.injectLogin === 'function') {
+                            window.injectLogin(${quoteJs(savedToken)}, ${quoteJs(savedDevice)});
+                        }
+                    } catch (e) {}
+                })();
+            """.trimIndent()
+            webView.post {
+                webView.evaluateJavascript(js, null)
+            }
         }
     }
 
