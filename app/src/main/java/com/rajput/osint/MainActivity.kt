@@ -6,12 +6,22 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -41,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        val rootLayout = findViewById<FrameLayout>(R.id.rootContainer)
         webView = findViewById(R.id.osintWebView)
 
         requestStorageAccessIfNeeded()
@@ -55,6 +66,8 @@ class MainActivity : AppCompatActivity() {
             useWideViewPort = true
             loadWithOverviewMode = true
         }
+
+        webView.addJavascriptInterface(RajputNativeBridge(), "RajputBridge")
 
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -81,7 +94,72 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val loginBtn = Button(this).apply {
+            text = "LOGIN"
+            textSize = 11f
+            setBackgroundColor(0xCC1E1E1E.toInt())
+            setTextColor(0xFFFFD54F.toInt())
+            val params = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.END
+                setMargins(0, 0, 28, 120)
+            }
+            layoutParams = params
+            setOnClickListener { showLoginDialog() }
+        }
+        rootLayout.addView(loginBtn)
+
         webView.loadUrl(webUrl)
+
+        val prefs = getSharedPreferences("rajput_osint_prefs", MODE_PRIVATE)
+        if (prefs.getString("token", null).isNullOrEmpty()) {
+            showLoginDialog()
+        }
+    }
+
+    fun showLoginDialog() {
+        val prefs = getSharedPreferences("rajput_osint_prefs", MODE_PRIVATE)
+        val defaultDeviceId = prefs.getString("device_id", null)
+            ?: Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
+            ?: "RAJPUT-DEVICE"
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 12)
+        }
+
+        val tokenInput = EditText(this).apply {
+            hint = "Enter Access Token"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            setText(prefs.getString("token", "") ?: "")
+        }
+
+        val deviceInput = EditText(this).apply {
+            hint = "Enter Device ID"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(defaultDeviceId)
+        }
+
+        container.addView(tokenInput)
+        container.addView(deviceInput)
+
+        AlertDialog.Builder(this)
+            .setTitle("RAJPUT OSINT Login")
+            .setView(container)
+            .setPositiveButton("Login") { _, _ ->
+                val token = tokenInput.text.toString().trim()
+                val deviceId = deviceInput.text.toString().trim().ifEmpty { defaultDeviceId }
+                if (token.isEmpty()) {
+                    Toast.makeText(this, "Token enter karein", Toast.LENGTH_SHORT).show()
+                } else {
+                    injectSession(token, deviceId)
+                    Toast.makeText(this, "Session injected", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     fun injectSession(token: String, deviceId: String) {
@@ -90,9 +168,30 @@ class MainActivity : AppCompatActivity() {
             .putString("device_id", deviceId)
             .apply()
 
-        val js = "if (window.injectLogin) { window.injectLogin(${quoteJs(token)}, ${quoteJs(deviceId)}); }"
+        val js = """
+            (function() {
+                try { localStorage.setItem('rj_token', ${quoteJs(token)}); } catch (e) {}
+                try { localStorage.setItem('rj_device_id', ${quoteJs(deviceId)}); } catch (e) {}
+                if (typeof window.injectLogin === 'function') {
+                    window.injectLogin(${quoteJs(token)}, ${quoteJs(deviceId)});
+                }
+            })();
+        """.trimIndent()
+
         webView.post {
             webView.evaluateJavascript(js, null)
+        }
+    }
+
+    inner class RajputNativeBridge {
+        @JavascriptInterface
+        fun openLogin() {
+            runOnUiThread { showLoginDialog() }
+        }
+
+        @JavascriptInterface
+        fun saveSession(token: String, deviceId: String) {
+            runOnUiThread { injectSession(token, deviceId) }
         }
     }
 
